@@ -1116,6 +1116,17 @@ button:focus-visible {
   box-shadow: 2px 2px 0 var(--ink);
 }
 
+.artist-channel-strip a {
+  color: #6e1f43;
+  flex: 0 0 auto;
+  font-size: 8px;
+  font-weight: 900;
+  margin-left: 4px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  white-space: nowrap;
+}
+
 .pulse-grid {
   display: grid;
   gap: 24px;

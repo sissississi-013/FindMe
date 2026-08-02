@@ -111,6 +111,15 @@ type LiveLocation = {
   insideFestival: boolean;
 };
 
+type FestivalArtist = {
+  id: string;
+  name: string;
+  image?: string;
+  performanceDate?: string;
+  isHeadliner: boolean;
+  genres: string[];
+};
+
 type SearchItem = {
   id: string;
   label: string;
@@ -379,6 +388,7 @@ export function FindMeApp() {
   const [viewerClipIndex, setViewerClipIndex] = useState(0);
   const [feedPosts, setFeedPosts] = useState<FeedPost[]>([]);
   const [feedChannel, setFeedChannel] = useState<FeedChannel>("festival");
+  const [festivalArtists, setFestivalArtists] = useState<FestivalArtist[]>([]);
   const [backendBusy, setBackendBusy] = useState(false);
   const [activeRoute, setActiveRoute] = useState<RouteTarget | null>(null);
   const [rally, setRally] = useState(false);
@@ -405,6 +415,39 @@ export function FindMeApp() {
       window.removeEventListener("online", update);
       window.removeEventListener("offline", update);
     };
+  }, []);
+
+  useEffect(() => {
+    fetch("/api/jambase")
+      .then((response) => response.ok ? response.json() : Promise.reject(new Error("JamBase unavailable")))
+      .then((data: {
+        events?: Array<{
+          name?: string;
+          performer?: Array<{
+            identifier?: string;
+            name?: string;
+            image?: string;
+            genre?: string[];
+            "x-performanceDate"?: string;
+            "x-isHeadliner"?: boolean;
+          }>;
+          "x-isUpcoming"?: boolean;
+        }>;
+      }) => {
+        const edition = data.events?.find((event) => event["x-isUpcoming"] || event.name?.includes("2026"));
+        const artists = (edition?.performer ?? [])
+          .filter((artist) => artist.name)
+          .map((artist) => ({
+            id: artist.identifier ?? artist.name!,
+            name: artist.name!,
+            image: artist.image,
+            performanceDate: artist["x-performanceDate"],
+            isHeadliner: Boolean(artist["x-isHeadliner"]),
+            genres: artist.genre ?? [],
+          }));
+        setFestivalArtists(artists);
+      })
+      .catch(() => undefined);
   }, []);
 
   useEffect(() => {
@@ -471,6 +514,9 @@ export function FindMeApp() {
       ...friends.map((friend) => ({ id: `friend-${friend.name}`, label: friend.name, meta: `${friend.place} · crew`, kind: "friend" as const, ref: friend.name })),
       ...videoPins.map((video) => ({ id: `video-${video.id}`, label: video.title, meta: `${video.place} · ${video.walk} away`, kind: "video" as const, ref: video.id })),
       ...recommendations.map((item) => ({ id: `artist-${item.artist}`, label: item.artist, meta: item.meta, kind: "artist" as const, ref: item.artist })),
+      ...festivalArtists
+        .filter((artist) => !recommendations.some((item) => item.artist === artist.name))
+        .map((artist) => ({ id: `artist-${artist.id}`, label: artist.name, meta: `${artist.performanceDate ?? "2026"} · ${artist.isHeadliner ? "headliner" : "official lineup"}`, kind: "artist" as const, ref: artist.name })),
       { id: "essential-water", label: "Water station", meta: "Nearest · 3 min", kind: "essential", ref: "water" },
       { id: "essential-restroom", label: "Restroom", meta: "Nearest · 2 min", kind: "essential", ref: "restroom" },
       { id: "essential-gate", label: "South Gate", meta: "Exit · 12 min", kind: "essential", ref: "gate" },
@@ -478,7 +524,7 @@ export function FindMeApp() {
     const normalized = searchQuery.trim().toLowerCase();
     if (!normalized) return items.slice(0, 8);
     return items.filter((item) => `${item.label} ${item.meta}`.toLowerCase().includes(normalized)).slice(0, 10);
-  }, [searchQuery]);
+  }, [festivalArtists, searchQuery]);
 
   function toggleSaved(artist: string) {
     setSaved((current) =>
@@ -711,6 +757,12 @@ export function FindMeApp() {
 
     if (item.kind === "artist") {
       const recommendation = recommendations.find((candidate) => candidate.artist === item.ref);
+      if (!recommendation) {
+        setFeedChannel(`artist:${item.ref}`);
+        setTab("pulse");
+        setToast(`${item.ref} · official 2026 artist channel`);
+        return;
+      }
       const stage = recommendation?.meta.split(" · ")[1];
       const video = videoPins.find((candidate) => candidate.place === stage) ?? videoPins[0];
       routeToVideo(video);
@@ -1081,10 +1133,11 @@ export function FindMeApp() {
           </div>
         </div>
         <div className="artist-channel-strip" aria-label="Artist channels">
-          <span>Artist channels</span>
-          {["Wet Leg", "Tinashe", "GloRilla", "Geese", "KI/KI"].map((artist) => (
+          <span>{festivalArtists.length ? `${festivalArtists.length} official artists` : "Artist channels"}</span>
+          {(festivalArtists.length ? festivalArtists.slice(0, 18).map((artist) => artist.name) : ["Wet Leg", "Tinashe", "GloRilla", "Geese", "KI/KI"]).map((artist) => (
             <button key={artist} className={feedChannel === `artist:${artist}` ? "active" : ""} onClick={() => setFeedChannel(`artist:${artist}`)}>{artist}</button>
           ))}
+          <a href="https://www.jambase.com/festival/outside-lands-2026" target="_blank" rel="nofollow noopener noreferrer">2026 lineup via JamBase ↗</a>
         </div>
         <div className="pulse-grid" aria-label="Festival video feed">
           {feedPosts.map((post) => (
