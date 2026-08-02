@@ -1,5 +1,13 @@
-const CACHE = "findme-v1";
-const CORE = ["/", "/osl-map.jpg", "/manifest.webmanifest"];
+const CACHE = "findme-v2";
+const CORE = [
+  "/",
+  "/osl-map.jpg",
+  "/manifest.webmanifest",
+  "/videos/festival-crowd.mp4",
+  "/videos/dj-stage.mp4",
+  "/videos/outdoor-audience.mp4",
+  "/videos/festival-walk.mp4",
+];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(CORE)));
