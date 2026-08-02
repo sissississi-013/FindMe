@@ -13,6 +13,7 @@ import {
   LocateFixed,
   Map as MapIcon,
   MapPin,
+  MessageCircle,
   Music2,
   Navigation,
   Minus,
@@ -28,7 +29,6 @@ import {
   TicketCheck,
   Toilet,
   Users,
-  Volume2,
   X,
   ZoomIn,
   ZoomOut,
@@ -43,6 +43,7 @@ import {
 } from "react";
 
 type Tab = "map" | "pulse" | "crew" | "you";
+type MapMode = "discover" | "crew";
 
 type Friend = {
   name: string;
@@ -200,6 +201,9 @@ const pulseCards = [
     copy: "Silky R&B, sharp choreography, a crowd that moves together.",
     video: "/videos/dj-stage.mp4",
     badge: "Crew pick",
+    handle: "@maya.mov",
+    likes: "1.2k",
+    comments: "84",
   },
   {
     artist: "GloRilla",
@@ -208,6 +212,9 @@ const pulseCards = [
     copy: "High-energy Memphis rap on the biggest field in the park.",
     video: "/videos/outdoor-audience.mp4",
     badge: "For you",
+    handle: "@frontleft",
+    likes: "2.8k",
+    comments: "126",
   },
   {
     artist: "Geese",
@@ -216,6 +223,9 @@ const pulseCards = [
     copy: "Restless art-rock in a meadow made for accidental discovery.",
     video: "/videos/festival-crowd.mp4",
     badge: "Hidden gem",
+    handle: "@fogfriends",
+    likes: "948",
+    comments: "47",
   },
 ];
 
@@ -230,6 +240,7 @@ const schedule = [
 
 export function FindMeApp() {
   const [tab, setTab] = useState<Tab>("map");
+  const [mapMode, setMapMode] = useState<MapMode>("discover");
   const [sharing, setSharing] = useState(true);
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
@@ -242,10 +253,12 @@ export function FindMeApp() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [remixOpen, setRemixOpen] = useState(false);
+  const [remixCreated, setRemixCreated] = useState(false);
   const [remixClips, setRemixClips] = useState<string[]>(schedule.slice(0, 4).map((item) => `${item.time}-${item.artist}`));
   const [activeRoute, setActiveRoute] = useState<RouteTarget | null>(null);
   const [rally, setRally] = useState(false);
   const [saved, setSaved] = useState<string[]>(["Tinashe"]);
+  const [likedClips, setLikedClips] = useState<string[]>([]);
   const [online, setOnline] = useState(true);
   const [toast, setToast] = useState("");
   const dragStart = useRef<{ pointerX: number; pointerY: number; panX: number; panY: number } | null>(null);
@@ -307,6 +320,8 @@ export function FindMeApp() {
   }
 
   function createRally() {
+    setTab("map");
+    setMapMode("crew");
     setRally(true);
     setToast("Rally point shared with Maya, Luis & Nia");
     setSelectedFriend(null);
@@ -329,6 +344,7 @@ export function FindMeApp() {
   }
 
   function routeToFriend(friend: Friend) {
+    setMapMode("crew");
     startRoute({
       label: `Meet ${friend.name}`,
       place: friend.place,
@@ -340,6 +356,7 @@ export function FindMeApp() {
   }
 
   function meetHalfway(friend: Friend) {
+    setMapMode("crew");
     const midpoint = {
       left: (userPosition.left + friend.left) / 2,
       top: (userPosition.top + friend.top) / 2,
@@ -356,6 +373,7 @@ export function FindMeApp() {
   }
 
   function routeToVideo(video: VideoPin) {
+    setMapMode("discover");
     startRoute({
       label: video.title,
       place: video.place,
@@ -425,6 +443,17 @@ export function FindMeApp() {
     setVideoPosition({ x: 0, y: 0 });
   }
 
+  function switchMapMode(mode: MapMode) {
+    setMapMode(mode);
+    setSelectedFriend(null);
+    setActiveRoute(null);
+    if (mode === "crew") {
+      setSelectedVideo(null);
+      setVideoMinimized(false);
+    }
+    setToast(mode === "crew" ? "Crew map · friends and rally points only" : "Discover map · live clips and places");
+  }
+
   function handleVideoDragStart(event: ReactPointerEvent<HTMLDivElement>) {
     videoDragStart.current = {
       pointerX: event.clientX,
@@ -456,12 +485,14 @@ export function FindMeApp() {
     setTab("map");
 
     if (item.kind === "friend") {
+      setMapMode("crew");
       const friend = friends.find((candidate) => candidate.name === item.ref);
       if (friend) setSelectedFriend(friend);
       return;
     }
 
     if (item.kind === "video") {
+      setMapMode("discover");
       const video = videoPins.find((candidate) => candidate.id === item.ref);
       if (video) openVideo(video);
       return;
@@ -489,7 +520,31 @@ export function FindMeApp() {
 
   function shareRemix(destination: "crowd" | "artist") {
     setRemixOpen(false);
-    setToast(destination === "artist" ? "Fan remix sent to Wet Leg’s artist channel" : "Your day remix is live in the festival feed");
+    setRemixCreated(true);
+    if (destination === "crowd") setTab("pulse");
+    setToast(destination === "artist" ? "Fan remix sent to Wet Leg’s artist channel" : "Your day remix is now first in the festival feed");
+  }
+
+  async function openShareSheet(label: string) {
+    const shareData = {
+      title: `${label} · FindMe`,
+      text: `Watch ${label} from my Outside Lands day on FindMe.`,
+      url: window.location.href,
+    };
+    try {
+      if (navigator.share) {
+        await navigator.share(shareData);
+      } else {
+        await navigator.clipboard.writeText(`${shareData.text} ${shareData.url}`);
+        setToast("Share link copied");
+      }
+    } catch {
+      setToast("Share canceled");
+    }
+  }
+
+  function toggleClipLike(id: string) {
+    setLikedClips((current) => current.includes(id) ? current.filter((item) => item !== id) : [...current, id]);
   }
 
   return (
@@ -530,12 +585,18 @@ export function FindMeApp() {
           <div className="map-column">
             <div className="map-toolbar">
               <div>
-                <span className="eyebrow">FRIDAY · 4:42 PM</span>
-                <h1>Your festival, in motion.</h1>
+                <span className="eyebrow">{mapMode === "discover" ? "LIVE DISCOVERY · 4:42 PM" : "CREW COORDINATION · 4 PEOPLE"}</span>
+                <h1>{mapMode === "discover" ? "See what’s happening." : "Get everyone there."}</h1>
               </div>
-              <button className="search-button" onClick={() => setSearchOpen(true)} aria-label="Search places and artists">
-                <Search size={18} /> <span>Find anything</span>
-              </button>
+              <div className="map-toolbar-actions">
+                <div className="map-mode-switch" aria-label="Choose map mode">
+                  <button className={mapMode === "discover" ? "active" : ""} onClick={() => switchMapMode("discover")}><Play size={14} fill="currentColor" /> Discover</button>
+                  <button className={mapMode === "crew" ? "active" : ""} onClick={() => switchMapMode("crew")}><Users size={14} /> Crew + Rally</button>
+                </div>
+                <button className="search-button" onClick={() => setSearchOpen(true)} aria-label="Search places and artists">
+                  <Search size={18} /> <span>Find anything</span>
+                </button>
+              </div>
             </div>
 
             <div
@@ -566,7 +627,7 @@ export function FindMeApp() {
                   <span className="marker-label">YOU · SUTRO</span>
                 </button>
 
-                {friends.map((friend) => (
+                {mapMode === "crew" && friends.map((friend) => (
                   <button
                     key={friend.name}
                     className="friend-marker"
@@ -579,7 +640,7 @@ export function FindMeApp() {
                   </button>
                 ))}
 
-                {videoPins.map((video) => (
+                {mapMode === "discover" && videoPins.map((video) => (
                   <button
                     key={video.id}
                     className="video-pin"
@@ -602,7 +663,7 @@ export function FindMeApp() {
                   </>
                 )}
 
-                {rally && (
+                {mapMode === "crew" && rally && (
                   <button
                     className="rally-marker"
                     style={{ left: "60%", top: "48%" }}
@@ -615,7 +676,9 @@ export function FindMeApp() {
                 )}
               </div>
 
-              <div className="map-live-legend"><Play size={11} fill="currentColor" /> 4 LIVE CLIPS · TAP TO WATCH</div>
+              <div className={`map-live-legend ${mapMode}`}>
+                {mapMode === "discover" ? <><Play size={11} fill="currentColor" /> 4 LIVE CLIPS · TAP TO WATCH</> : <><Users size={12} /> CREW MAP · NO VIDEO OVERLAYS</>}
+              </div>
 
               <div className="map-controls">
                 <button onClick={() => setZoom((z) => Math.min(4, z + 0.3))} aria-label="Zoom in"><ZoomIn size={18} /></button>
@@ -644,7 +707,8 @@ export function FindMeApp() {
             <button className="panel-handle" onClick={() => setSheetOpen((value) => !value)} aria-label="Toggle recommendations">
               <span />
             </button>
-            <div className="panel-heading">
+            {mapMode === "discover" ? <>
+              <div className="panel-heading">
               <div>
                 <span className="eyebrow lime">RIGHT NOW</span>
                 <h2>What’s next?</h2>
@@ -672,8 +736,8 @@ export function FindMeApp() {
                       <Heart size={17} fill={isSaved ? "currentColor" : "none"} />
                     </button>
                     {index === 0 && (
-                      <button className="route-button" onClick={createRally}>
-                        Rally & go <ArrowRight size={16} />
+                      <button className="route-button" onClick={() => routeToVideo(videoPins[0])}>
+                        Take me there <ArrowRight size={16} />
                       </button>
                     )}
                   </article>
@@ -685,26 +749,84 @@ export function FindMeApp() {
               <span><TicketCheck size={17} /> My Friday plan · {savedCount} saved</span>
               <ChevronRight size={17} />
             </button>
+            </> : (
+              <div className="crew-map-panel">
+                <span className="eyebrow lime">PRIVATE CREW MAP</span>
+                <h2>{rally ? "Rally locked in." : "Pick one clear landmark."}</h2>
+                <p>{rally ? "Everyone sees the same exact map pin, landmark description, and arrival time—even if service drops." : "Video pins are hidden here so the route and your people stay readable."}</p>
+
+                {rally ? (
+                  <article className="rally-location-card">
+                    <div className="rally-location-top"><span><MapPin size={17} fill="currentColor" /></span><div><strong>McLaren Pass arch</strong><small>North side · beside Cocktail Magic</small></div><b>5:00</b></div>
+                    <div className="rally-steps">
+                      <span><i>1</i> Leave Sutro on the east path</span>
+                      <span><i>2</i> Follow signs for McLaren Pass</span>
+                      <span><i>3</i> Meet under the north-side arch</span>
+                    </div>
+                    <button onClick={() => startRoute({ label: "Crew rally", place: "McLaren Pass arch", left: 60, top: 48, walk: "6 min walk", note: "North-side arch beside Cocktail Magic" })}><Navigation size={16} /> Start route to exact pin</button>
+                    <small className="offline-note">Saved offline · pin remains visible without service</small>
+                  </article>
+                ) : (
+                  <button className="create-rally-map" onClick={createRally}><Users size={18} /> Create rally at McLaren Pass <ArrowRight size={16} /></button>
+                )}
+
+                <div className="crew-eta-list">
+                  <span className="eyebrow">CREW ETA</span>
+                  {friends.map((friend) => (
+                    <button key={friend.name} onClick={() => routeToFriend(friend)}>
+                      <span className="mini-avatar" style={{ background: friend.color }}>{friend.initials}</span>
+                      <span><strong>{friend.name}</strong><small>{friend.place}</small></span>
+                      <b>{friend.name === "Maya" ? "11m" : friend.name === "Luis" ? "5m" : "8m"}</b>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </aside>
         </div>
       </section>
 
       <section className={`view pulse-view ${tab === "pulse" ? "active" : ""}`} aria-hidden={tab !== "pulse"}>
-        <div className="section-heading">
-          <div><span className="eyebrow">DISCOVER NEARBY</span><h1>Feel the next set.</h1></div>
-          <button className="icon-button" aria-label="Sound settings"><Volume2 size={19} /></button>
+        <div className="feed-heading">
+          <div><span className="eyebrow">LIVE CROWD FEED</span><h1>Right here, right now.</h1></div>
+          <div className="feed-tabs"><button>Following</button><button className="active">Nearby</button></div>
         </div>
-        <div className="pulse-grid">
+        <div className="pulse-grid" aria-label="Festival video feed">
+          {remixCreated && (
+            <article className="pulse-card remix-feed-card">
+              <video className="pulse-video" src="/videos/festival-walk.mp4" autoPlay muted loop playsInline preload="metadata" />
+              <div className="pulse-video-shade" />
+              <div className="pulse-author"><span className="feed-avatar self">SK</span><div><strong>@you · Friday Remix</strong><small>6 moments · 4 places · just now</small></div><span className="posted-badge">POSTED</span></div>
+              <div className="pulse-action-rail">
+                <button className="liked" onClick={() => toggleClipLike("day-remix")}><Heart size={22} fill="currentColor" /><span>{likedClips.includes("day-remix") ? "1" : "0"}</span></button>
+                <button onClick={() => setToast("No comments yet—your crew is first") }><MessageCircle size={22} /><span>0</span></button>
+                <button onClick={() => openShareSheet("My Friday remix")}><Share2 size={22} /><span>Share</span></button>
+              </div>
+              <div className="pulse-content">
+                <span className="eyebrow lime">YOUR AUTOCUT</span>
+                <h2>Friday,<br />in motion.</h2>
+                <p className="pulse-description">Wet Leg to Sutro—your clips, places, artists, and crew stitched into one day.</p>
+                <div className="pulse-actions"><button onClick={() => openShareSheet("My Friday remix")}><Share2 size={17} /> Share remix</button><button onClick={() => shareRemix("artist")}><Send size={17} /> Send to artist</button></div>
+              </div>
+            </article>
+          )}
           {pulseCards.map((card) => (
             <article className="pulse-card" key={card.artist}>
               <video className="pulse-video" src={card.video} autoPlay muted loop playsInline preload="metadata" />
               <div className="pulse-video-shade" />
-              <div className="pulse-topline"><span>{card.badge}</span><button aria-label={`Share ${card.artist}`}><Share2 size={18} /></button></div>
-              <div className="sound-orbit"><Music2 size={28} /><span /><span /></div>
+              <div className="pulse-author"><span className="feed-avatar">{card.handle.slice(1, 3).toUpperCase()}</span><div><strong>{card.handle}</strong><small>{card.time} · {card.stage}</small></div><button onClick={() => setToast(`Following ${card.handle}`)}>Follow</button></div>
+              <div className="pulse-action-rail">
+                <button className={likedClips.includes(card.artist) ? "liked" : ""} onClick={() => toggleClipLike(card.artist)}><Heart size={22} fill={likedClips.includes(card.artist) ? "currentColor" : "none"} /><span>{card.likes}</span></button>
+                <button onClick={() => setToast(`${card.comments} people are talking about this set`)}><MessageCircle size={22} /><span>{card.comments}</span></button>
+                <button onClick={() => openShareSheet(`${card.artist} at ${card.stage}`)}><Share2 size={22} /><span>Share</span></button>
+                <button onClick={() => {
+                  const video = videoPins.find((item) => item.place === card.stage) ?? videoPins[0];
+                  setTab("map"); routeToVideo(video);
+                }}><MapPin size={22} /><span>Map</span></button>
+              </div>
               <div className="pulse-content">
-                <p>{card.time} · {card.stage}</p>
+                <span className="eyebrow lime">{card.badge}</span>
                 <h2>{card.artist}</h2>
-                <div className="waveform" aria-hidden="true">▂▄▆▃▇▅▂▆▃▅▇▄▂▅</div>
                 <p className="pulse-description">{card.copy}</p>
                 <button className="pulse-details" onClick={() => {
                   const video = videoPins.find((item) => item.place === card.stage) ?? videoPins[0];
@@ -734,7 +856,7 @@ export function FindMeApp() {
             <article className="crew-card" key={friend.name}>
               <div className="large-avatar" style={{ background: friend.color }}>{friend.initials}</div>
               <div><h2>{friend.name}</h2><p><MapPin size={14} /> {friend.place}</p><span>{friend.detail}</span></div>
-              <button onClick={() => { setTab("map"); setSelectedFriend(friend); }}><Navigation size={17} /></button>
+              <button onClick={() => { setTab("map"); setMapMode("crew"); setSelectedVideo(null); setSelectedFriend(friend); }}><Navigation size={17} /></button>
             </article>
           ))}
           <article className="crew-card self-card">
@@ -780,10 +902,10 @@ export function FindMeApp() {
                 {schedule.slice(0, 4).map((item) => <video key={item.time} src={item.video} autoPlay muted loop playsInline preload="metadata" />)}
                 <span><Film size={26} /> 0:24</span>
               </div>
-              <span className="eyebrow lime">AUTOCUT READY</span>
-              <h2>Remix your Friday.</h2>
+              <span className="eyebrow lime">{remixCreated ? "REMIX LIVE" : "AUTOCUT READY"}</span>
+              <h2>{remixCreated ? "Your Friday is moving." : "Remix your Friday."}</h2>
               <p>Turn the places, artists, and clips you touched into one shareable memory.</p>
-              <button onClick={() => setRemixOpen(true)}>Build day remix <Sparkles size={16} /></button>
+              {remixCreated ? <div className="remix-card-actions"><button onClick={() => setTab("pulse")}><Play size={16} /> View in feed</button><button onClick={() => openShareSheet("My Friday remix")}><Share2 size={16} /> Share</button></div> : <button onClick={() => setRemixOpen(true)}>Build day remix <Sparkles size={16} /></button>}
             </article>
             <article className="afterglow-card compact">
               <span className="eyebrow lime">ARTIST CONNECTION</span>
@@ -901,7 +1023,8 @@ export function FindMeApp() {
             </div>
             <div className="remix-summary"><Film size={19} /><span><strong>{remixClips.length} clips · {remixClips.length * 6}s</strong><small>Auto-cut with place cards and artist credits</small></span></div>
             <div className="remix-actions">
-              <button onClick={() => shareRemix("crowd")}><Share2 size={17} /> Share with the crowd</button>
+              <button onClick={() => shareRemix("crowd")}><Film size={17} /> Post to festival feed</button>
+              <button onClick={() => openShareSheet("My Friday remix")}><Share2 size={17} /> Share remix</button>
               <button onClick={() => shareRemix("artist")}><Send size={17} /> Send to artist channel</button>
             </div>
           </section>
