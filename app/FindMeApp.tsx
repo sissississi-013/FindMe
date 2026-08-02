@@ -8,17 +8,21 @@ import {
   Compass,
   Droplets,
   Footprints,
+  GripHorizontal,
   Heart,
   LocateFixed,
   Map as MapIcon,
   MapPin,
   Music2,
   Navigation,
+  Minus,
   Play,
   Radio,
   Route,
   Search,
   Share2,
+  Film,
+  Send,
   Sparkles,
   Star,
   TicketCheck,
@@ -69,6 +73,14 @@ type RouteTarget = {
   top: number;
   walk: string;
   note: string;
+};
+
+type SearchItem = {
+  id: string;
+  label: string;
+  meta: string;
+  kind: "friend" | "video" | "artist" | "essential";
+  ref: string;
 };
 
 const userPosition = { left: 42, top: 37 };
@@ -208,12 +220,12 @@ const pulseCards = [
 ];
 
 const schedule = [
-  { time: "3:55", artist: "Wet Leg", stage: "Lands End", status: "just ended" },
-  { time: "4:45", artist: "Luke Alessi", stage: "Duboce Triangle", status: "live" },
-  { time: "5:10", artist: "Tinashe", stage: "Twin Peaks", status: "saved" },
-  { time: "5:15", artist: "GloRilla", stage: "Lands End", status: "match" },
-  { time: "5:25", artist: "KI/KI", stage: "SOMA", status: "" },
-  { time: "5:50", artist: "Geese", stage: "Sutro", status: "nearby" },
+  { time: "3:55", artist: "Wet Leg", stage: "Lands End", status: "just ended", video: "/videos/outdoor-audience.mp4", note: "Your clip · front-left lawn", videoId: "lands-end-crowd" },
+  { time: "4:45", artist: "Luke Alessi", stage: "Duboce Triangle", status: "live", video: "/videos/festival-walk.mp4", note: "You passed by · 220 ft away", videoId: "mclaren-flow" },
+  { time: "5:10", artist: "Tinashe", stage: "Twin Peaks", status: "saved", video: "/videos/dj-stage.mp4", note: "Maya's clip · stage right", videoId: "twin-peaks-now" },
+  { time: "5:15", artist: "GloRilla", stage: "Lands End", status: "match", video: "/videos/festival-crowd.mp4", note: "Crowd clip · 8 min away", videoId: "lands-end-crowd" },
+  { time: "5:25", artist: "KI/KI", stage: "SOMA", status: "", video: "/videos/dj-stage.mp4", note: "Saved from the crowd", videoId: "twin-peaks-now" },
+  { time: "5:50", artist: "Geese", stage: "Sutro", status: "nearby", video: "/videos/festival-crowd.mp4", note: "Your clip · near the trees", videoId: "sutro-energy" },
 ];
 
 export function FindMeApp() {
@@ -225,12 +237,19 @@ export function FindMeApp() {
   const [sheetOpen, setSheetOpen] = useState(true);
   const [selectedFriend, setSelectedFriend] = useState<Friend | null>(null);
   const [selectedVideo, setSelectedVideo] = useState<VideoPin | null>(null);
+  const [videoMinimized, setVideoMinimized] = useState(false);
+  const [videoPosition, setVideoPosition] = useState({ x: 0, y: 0 });
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [remixOpen, setRemixOpen] = useState(false);
+  const [remixClips, setRemixClips] = useState<string[]>(schedule.slice(0, 4).map((item) => `${item.time}-${item.artist}`));
   const [activeRoute, setActiveRoute] = useState<RouteTarget | null>(null);
   const [rally, setRally] = useState(false);
   const [saved, setSaved] = useState<string[]>(["Tinashe"]);
   const [online, setOnline] = useState(true);
   const [toast, setToast] = useState("");
   const dragStart = useRef<{ pointerX: number; pointerY: number; panX: number; panY: number } | null>(null);
+  const videoDragStart = useRef<{ pointerX: number; pointerY: number; x: number; y: number } | null>(null);
 
   useEffect(() => {
     const update = () => setOnline(navigator.onLine);
@@ -252,7 +271,32 @@ export function FindMeApp() {
     return () => window.clearTimeout(timer);
   }, [toast]);
 
+  useEffect(() => {
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      setSearchOpen(false);
+      setRemixOpen(false);
+      if (selectedVideo) setVideoMinimized(true);
+    };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [selectedVideo]);
+
   const savedCount = useMemo(() => saved.length, [saved]);
+
+  const searchItems = useMemo<SearchItem[]>(() => {
+    const items: SearchItem[] = [
+      ...friends.map((friend) => ({ id: `friend-${friend.name}`, label: friend.name, meta: `${friend.place} · crew`, kind: "friend" as const, ref: friend.name })),
+      ...videoPins.map((video) => ({ id: `video-${video.id}`, label: video.title, meta: `${video.place} · ${video.walk} away`, kind: "video" as const, ref: video.id })),
+      ...recommendations.map((item) => ({ id: `artist-${item.artist}`, label: item.artist, meta: item.meta, kind: "artist" as const, ref: item.artist })),
+      { id: "essential-water", label: "Water station", meta: "Nearest · 3 min", kind: "essential", ref: "water" },
+      { id: "essential-restroom", label: "Restroom", meta: "Nearest · 2 min", kind: "essential", ref: "restroom" },
+      { id: "essential-gate", label: "South Gate", meta: "Exit · 12 min", kind: "essential", ref: "gate" },
+    ];
+    const normalized = searchQuery.trim().toLowerCase();
+    if (!normalized) return items.slice(0, 8);
+    return items.filter((item) => `${item.label} ${item.meta}`.toLowerCase().includes(normalized)).slice(0, 10);
+  }, [searchQuery]);
 
   function toggleSaved(artist: string) {
     setSaved((current) =>
@@ -375,6 +419,79 @@ export function FindMeApp() {
     setToast("Map recentered on you");
   }
 
+  function openVideo(video: VideoPin) {
+    setSelectedVideo(video);
+    setVideoMinimized(false);
+    setVideoPosition({ x: 0, y: 0 });
+  }
+
+  function handleVideoDragStart(event: ReactPointerEvent<HTMLDivElement>) {
+    videoDragStart.current = {
+      pointerX: event.clientX,
+      pointerY: event.clientY,
+      x: videoPosition.x,
+      y: videoPosition.y,
+    };
+    event.currentTarget.setPointerCapture(event.pointerId);
+  }
+
+  function handleVideoDragMove(event: ReactPointerEvent<HTMLDivElement>) {
+    if (!videoDragStart.current) return;
+    setVideoPosition({
+      x: videoDragStart.current.x + event.clientX - videoDragStart.current.pointerX,
+      y: videoDragStart.current.y + event.clientY - videoDragStart.current.pointerY,
+    });
+  }
+
+  function handleVideoDragEnd(event: ReactPointerEvent<HTMLDivElement>) {
+    videoDragStart.current = null;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+  }
+
+  function selectSearchItem(item: SearchItem) {
+    setSearchOpen(false);
+    setSearchQuery("");
+    setTab("map");
+
+    if (item.kind === "friend") {
+      const friend = friends.find((candidate) => candidate.name === item.ref);
+      if (friend) setSelectedFriend(friend);
+      return;
+    }
+
+    if (item.kind === "video") {
+      const video = videoPins.find((candidate) => candidate.id === item.ref);
+      if (video) openVideo(video);
+      return;
+    }
+
+    if (item.kind === "artist") {
+      const recommendation = recommendations.find((candidate) => candidate.artist === item.ref);
+      const stage = recommendation?.meta.split(" · ")[1];
+      const video = videoPins.find((candidate) => candidate.place === stage) ?? videoPins[0];
+      routeToVideo(video);
+      return;
+    }
+
+    const essentials: Record<string, RouteTarget> = {
+      water: { label: "Nearest water station", place: "Eco Lands refill", left: 48, top: 43, walk: "3 min walk", note: "Low-traffic refill point" },
+      restroom: { label: "Nearest restroom", place: "Sutro east path", left: 46, top: 41, walk: "2 min walk", note: "Shortest accessible route" },
+      gate: { label: "South Gate exit", place: "South Gate", left: 61, top: 76, walk: "12 min walk", note: "Recommended exit route from your location" },
+    };
+    startRoute(essentials[item.ref]);
+  }
+
+  function toggleRemixClip(id: string) {
+    setRemixClips((current) => current.includes(id) ? current.filter((clip) => clip !== id) : [...current, id]);
+  }
+
+  function shareRemix(destination: "crowd" | "artist") {
+    setRemixOpen(false);
+    setToast(destination === "artist" ? "Fan remix sent to Wet Leg’s artist channel" : "Your day remix is live in the festival feed");
+  }
+
   return (
     <main className="app-shell">
       <div className="festival-ribbon">
@@ -416,7 +533,7 @@ export function FindMeApp() {
                 <span className="eyebrow">FRIDAY · 4:42 PM</span>
                 <h1>Your festival, in motion.</h1>
               </div>
-              <button className="search-button" aria-label="Search places and artists">
+              <button className="search-button" onClick={() => setSearchOpen(true)} aria-label="Search places and artists">
                 <Search size={18} /> <span>Find anything</span>
               </button>
             </div>
@@ -467,7 +584,7 @@ export function FindMeApp() {
                     key={video.id}
                     className="video-pin"
                     style={{ left: `${video.left}%`, top: `${video.top}%`, borderColor: video.color }}
-                    onClick={() => setSelectedVideo(video)}
+                    onClick={() => openVideo(video)}
                     aria-label={`Play video: ${video.title} at ${video.place}`}
                   >
                     <video src={video.source} autoPlay muted loop playsInline preload="metadata" />
@@ -589,6 +706,10 @@ export function FindMeApp() {
                 <h2>{card.artist}</h2>
                 <div className="waveform" aria-hidden="true">▂▄▆▃▇▅▂▆▃▅▇▄▂▅</div>
                 <p className="pulse-description">{card.copy}</p>
+                <button className="pulse-details" onClick={() => {
+                  const video = videoPins.find((item) => item.place === card.stage) ?? videoPins[0];
+                  openVideo(video);
+                }}><MapPin size={15} /> View artist + location</button>
                 <div className="pulse-actions">
                   <button onClick={() => toggleSaved(card.artist)}><Heart size={17} fill={saved.includes(card.artist) ? "currentColor" : "none"} /> {saved.includes(card.artist) ? "Saved" : "Save"}</button>
                   <button onClick={() => {
@@ -631,7 +752,7 @@ export function FindMeApp() {
 
       <section className={`view plan-view ${tab === "you" ? "active" : ""}`} aria-hidden={tab !== "you"}>
         <div className="section-heading">
-          <div><span className="eyebrow">YOUR FRIDAY</span><h1>Make room for magic.</h1></div>
+          <div><span className="eyebrow">YOUR FRIDAY · 6 MOMENTS</span><h1>Your day, as it felt.</h1></div>
           <div className="plan-weather">57° <span>fog later</span></div>
         </div>
         <div className="plan-layout">
@@ -640,20 +761,38 @@ export function FindMeApp() {
               <article className={`timeline-item ${item.status === "live" ? "is-live" : ""}`} key={`${item.time}-${item.artist}`}>
                 <time>{item.time}</time>
                 <span className="timeline-dot" />
-                <div><h2>{item.artist}</h2><p>{item.stage}</p></div>
+                <button className="moment-video" onClick={() => {
+                  const video = videoPins.find((candidate) => candidate.id === item.videoId) ?? videoPins[0];
+                  openVideo({ ...video, title: `${item.artist} · ${item.stage}`, detail: item.note });
+                }} aria-label={`Play your ${item.artist} moment`}>
+                  <video src={item.video} autoPlay muted loop playsInline preload="metadata" />
+                  <span><Play size={11} fill="currentColor" /></span>
+                </button>
+                <div className="moment-copy"><h2>{item.artist}</h2><p><MapPin size={11} /> {item.stage}</p><small>{item.note}</small></div>
                 {item.status && <span className={`status-tag ${item.status}`}>{item.status}</span>}
-                <button onClick={() => toggleSaved(item.artist)} aria-label={`Save ${item.artist}`}><Heart size={17} fill={saved.includes(item.artist) ? "currentColor" : "none"} /></button>
+                <button className="moment-save" onClick={() => toggleSaved(item.artist)} aria-label={`Save ${item.artist}`}><Heart size={17} fill={saved.includes(item.artist) ? "currentColor" : "none"} /></button>
               </article>
             ))}
           </div>
-          <article className="afterglow-card">
-            <span className="eyebrow lime">AFTERGLOW UNLOCKED</span>
-            <div className="stamp"><span>OL</span><strong>2026</strong></div>
-            <p>You were there</p>
-            <h2>Wet Leg<br />at Lands End</h2>
-            <p className="afterglow-copy">Save the memory, follow their next show, and hear a note from the artist.</p>
-            <button onClick={() => setToast("Wet Leg Afterglow saved to your passport")}>Open your drop <Sparkles size={16} /></button>
-          </article>
+          <div className="plan-side">
+            <article className="remix-card">
+              <div className="remix-preview">
+                {schedule.slice(0, 4).map((item) => <video key={item.time} src={item.video} autoPlay muted loop playsInline preload="metadata" />)}
+                <span><Film size={26} /> 0:24</span>
+              </div>
+              <span className="eyebrow lime">AUTOCUT READY</span>
+              <h2>Remix your Friday.</h2>
+              <p>Turn the places, artists, and clips you touched into one shareable memory.</p>
+              <button onClick={() => setRemixOpen(true)}>Build day remix <Sparkles size={16} /></button>
+            </article>
+            <article className="afterglow-card compact">
+              <span className="eyebrow lime">ARTIST CONNECTION</span>
+              <p>You were there</p>
+              <h2>Wet Leg<br />at Lands End</h2>
+              <p className="afterglow-copy">Bundle fan perspectives into one remix and send it to the artist’s channel.</p>
+              <button onClick={() => setRemixOpen(true)}>Open fan channel <Send size={16} /></button>
+            </article>
+          </div>
         </div>
       </section>
 
@@ -676,13 +815,50 @@ export function FindMeApp() {
         </div>
       )}
 
-      {selectedVideo && (
-        <div className="video-modal" role="dialog" aria-modal="true" aria-label={`${selectedVideo.title} video`}>
-          <div className="video-modal-backdrop" onClick={() => setSelectedVideo(null)} />
+      {searchOpen && (
+        <div className="search-overlay" role="dialog" aria-modal="true" aria-label="Find anything">
+          <button className="search-backdrop" onClick={() => setSearchOpen(false)} aria-label="Close search" />
+          <section className="search-panel">
+            <div className="search-input-row">
+              <Search size={21} />
+              <input autoFocus value={searchQuery} onChange={(event) => setSearchQuery(event.target.value)} placeholder="Artist, friend, stage, video, water…" aria-label="Search the festival" />
+              <button onClick={() => setSearchOpen(false)} aria-label="Close"><X size={19} /></button>
+            </div>
+            <div className="search-context"><span>{searchQuery ? `${searchItems.length} matches` : "Nearby and useful"}</span><span>Search includes live video</span></div>
+            <div className="search-results">
+              {searchItems.map((item) => (
+                <button key={item.id} onClick={() => selectSearchItem(item)}>
+                  <span className={`search-result-icon ${item.kind}`}>
+                    {item.kind === "friend" ? <Users size={17} /> : item.kind === "video" ? <Play size={17} fill="currentColor" /> : item.kind === "artist" ? <Music2 size={17} /> : <MapPin size={17} />}
+                  </span>
+                  <span><strong>{item.label}</strong><small>{item.meta}</small></span>
+                  <ChevronRight size={17} />
+                </button>
+              ))}
+              {searchItems.length === 0 && <div className="search-empty"><Search size={26} /><strong>Nothing here yet</strong><span>Try an artist, crew member, stage, or essential.</span></div>}
+            </div>
+          </section>
+        </div>
+      )}
+
+      {selectedVideo && !videoMinimized && (
+        <div className="video-dock" style={{ transform: `translate(${videoPosition.x}px, ${videoPosition.y}px)` }} role="dialog" aria-label={`${selectedVideo.title} video`}>
           <article className="video-story">
             <video src={selectedVideo.source} autoPlay muted loop playsInline controls />
             <div className="video-story-gradient" />
-            <button className="video-close" onClick={() => setSelectedVideo(null)} aria-label="Close video"><X size={20} /></button>
+            <div
+              className="video-drag-handle"
+              onPointerDown={handleVideoDragStart}
+              onPointerMove={handleVideoDragMove}
+              onPointerUp={handleVideoDragEnd}
+              onPointerCancel={handleVideoDragEnd}
+            >
+              <GripHorizontal size={17} /><span>DRAG VIDEO</span>
+              <div>
+                <button onPointerDown={(event) => event.stopPropagation()} onClick={() => setVideoMinimized(true)} aria-label="Minimize video"><Minus size={18} /></button>
+                <button onPointerDown={(event) => event.stopPropagation()} onClick={() => setSelectedVideo(null)} aria-label="Close video"><X size={18} /></button>
+              </div>
+            </div>
             <div className="video-story-top"><span>LIVE NEAR YOU</span><span>{selectedVideo.walk} away</span></div>
             <div className="video-story-copy">
               <span className="eyebrow lime">{selectedVideo.place}</span>
@@ -691,6 +867,44 @@ export function FindMeApp() {
               <button onClick={() => routeToVideo(selectedVideo)}><Navigation size={18} fill="currentColor" /> Take me to this exact spot <ArrowRight size={18} /></button>
             </div>
           </article>
+        </div>
+      )}
+
+      {selectedVideo && videoMinimized && (
+        <div className="video-bubble">
+          <button className="video-bubble-open" onClick={() => setVideoMinimized(false)} aria-label={`Restore ${selectedVideo.title} video`}>
+            <video src={selectedVideo.source} autoPlay muted loop playsInline preload="metadata" />
+            <span><Play size={14} fill="currentColor" /></span>
+          </button>
+          <button className="video-bubble-close" onClick={() => setSelectedVideo(null)} aria-label="Close minimized video"><X size={13} /></button>
+        </div>
+      )}
+
+      {remixOpen && (
+        <div className="remix-overlay" role="dialog" aria-modal="true" aria-label="Build your day remix">
+          <button className="search-backdrop" onClick={() => setRemixOpen(false)} aria-label="Close remix builder" />
+          <section className="remix-builder">
+            <div className="remix-builder-head"><div><span className="eyebrow">YOUR FRIDAY AUTOCUT</span><h2>Choose the moments.</h2></div><button onClick={() => setRemixOpen(false)} aria-label="Close"><X size={20} /></button></div>
+            <p>FindMe keeps the time, artist, and place attached—so the finished remix tells a real story.</p>
+            <div className="remix-strip">
+              {schedule.map((item) => {
+                const id = `${item.time}-${item.artist}`;
+                const included = remixClips.includes(id);
+                return (
+                  <button className={included ? "included" : ""} key={id} onClick={() => toggleRemixClip(id)} aria-pressed={included}>
+                    <video src={item.video} muted playsInline preload="metadata" />
+                    <span>{included ? "✓" : "+"}</span>
+                    <strong>{item.artist}</strong><small>{item.time} · {item.stage}</small>
+                  </button>
+                );
+              })}
+            </div>
+            <div className="remix-summary"><Film size={19} /><span><strong>{remixClips.length} clips · {remixClips.length * 6}s</strong><small>Auto-cut with place cards and artist credits</small></span></div>
+            <div className="remix-actions">
+              <button onClick={() => shareRemix("crowd")}><Share2 size={17} /> Share with the crowd</button>
+              <button onClick={() => shareRemix("artist")}><Send size={17} /> Send to artist channel</button>
+            </div>
+          </section>
         </div>
       )}
 
