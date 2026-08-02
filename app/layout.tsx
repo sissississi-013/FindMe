@@ -15,7 +15,7 @@ export async function generateMetadata(): Promise<Metadata> {
   const protocol =
     requestHeaders.get("x-forwarded-proto") ??
     (host.startsWith("localhost") ? "http" : "https");
-  const socialImage = `${protocol}://${host}/findme-social.png`;
+  const socialImage = `${protocol}://${host}/findme-social-v2.png`;
 
   return {
     title: "FindMe — Your Festival Compass",

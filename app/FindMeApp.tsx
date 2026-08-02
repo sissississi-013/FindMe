@@ -23,6 +23,9 @@ import {
   Search,
   Share2,
   Film,
+  ExternalLink,
+  Eye,
+  Save,
   Send,
   Sparkles,
   Star,
@@ -74,6 +77,38 @@ type RouteTarget = {
   top: number;
   walk: string;
   note: string;
+  latitude?: number;
+  longitude?: number;
+};
+
+type MapPoint = { left: number; top: number };
+
+type BackendRemix = {
+  id: string;
+  ownerId: string;
+  title: string;
+  dayLabel: string;
+  primaryArtist: string;
+  clipIds: string[];
+  videoUrl: string;
+  createdAt: string;
+};
+
+type FeedPost = {
+  id: string;
+  channel: string;
+  caption: string;
+  createdAt: string;
+  remix: BackendRemix;
+};
+
+type FeedChannel = "festival" | "mine" | `artist:${string}`;
+
+type LiveLocation = {
+  latitude: number;
+  longitude: number;
+  accuracy: number;
+  insideFestival: boolean;
 };
 
 type SearchItem = {
@@ -84,7 +119,89 @@ type SearchItem = {
   ref: string;
 };
 
-const userPosition = { left: 42, top: 37 };
+const defaultUserPosition = { left: 42, top: 37 };
+
+// Affine calibration from three real Golden Gate Park anchors on the patron map:
+// Polo Field, Lindley Meadow, and Hellman Hollow. It converts WGS84 GPS into
+// percentages on the illustrated festival map while preserving the festival art.
+const mapCalibration = {
+  x: [4706.804186409485, -1313.7776548927657, 626202.4162150084],
+  y: [-1679.9381014797966, -12848.886504802937, 279566.9032010277],
+};
+
+function projectGeoToFestivalMap(latitude: number, longitude: number): MapPoint & { insideFestival: boolean } {
+  const left = mapCalibration.x[0] * longitude + mapCalibration.x[1] * latitude + mapCalibration.x[2];
+  const top = mapCalibration.y[0] * longitude + mapCalibration.y[1] * latitude + mapCalibration.y[2];
+  const insideFestival = latitude >= 37.7658 && latitude <= 37.7729 && longitude >= -122.4958 && longitude <= -122.4824;
+  return {
+    left: Math.min(76, Math.max(26, left)),
+    top: Math.min(90, Math.max(12, top)),
+    insideFestival,
+  };
+}
+
+function projectFestivalMapToGeo(left: number, top: number) {
+  const [a, b, c] = mapCalibration.x;
+  const [d, e, f] = mapCalibration.y;
+  const determinant = a * e - b * d;
+  return {
+    longitude: ((left - c) * e - b * (top - f)) / determinant,
+    latitude: (a * (top - f) - (left - c) * d) / determinant,
+  };
+}
+
+const walkwayNodes: MapPoint[] = [
+  { left: 34, top: 68 }, { left: 38, top: 57 }, { left: 42, top: 48 },
+  { left: 42, top: 37 }, { left: 48, top: 43 }, { left: 54, top: 44 },
+  { left: 60, top: 48 }, { left: 66, top: 43 }, { left: 61, top: 32 },
+  { left: 67, top: 23 }, { left: 41, top: 84 }, { left: 48, top: 60 },
+];
+
+const walkwayEdges = [
+  [0, 1], [0, 10], [1, 2], [1, 11], [2, 3], [2, 4], [2, 11],
+  [3, 4], [4, 5], [4, 11], [5, 6], [5, 8], [6, 7], [6, 11],
+  [7, 8], [8, 9], [10, 11],
+] as const;
+
+function distanceBetween(a: MapPoint, b: MapPoint) {
+  return Math.hypot(a.left - b.left, a.top - b.top);
+}
+
+function nearestWalkwayNode(point: MapPoint) {
+  return walkwayNodes.reduce((best, node, index) =>
+    distanceBetween(point, node) < distanceBetween(point, walkwayNodes[best]) ? index : best, 0);
+}
+
+function buildWalkwayRoute(start: MapPoint, destination: MapPoint) {
+  const startNode = nearestWalkwayNode(start);
+  const endNode = nearestWalkwayNode(destination);
+  const distances = walkwayNodes.map(() => Number.POSITIVE_INFINITY);
+  const previous = walkwayNodes.map(() => -1);
+  const unvisited = new Set(walkwayNodes.map((_, index) => index));
+  distances[startNode] = 0;
+
+  while (unvisited.size) {
+    const current = [...unvisited].reduce((best, node) => distances[node] < distances[best] ? node : best);
+    unvisited.delete(current);
+    if (current === endNode) break;
+    for (const [a, b] of walkwayEdges) {
+      const neighbor = a === current ? b : b === current ? a : -1;
+      if (neighbor < 0 || !unvisited.has(neighbor)) continue;
+      const candidate = distances[current] + distanceBetween(walkwayNodes[current], walkwayNodes[neighbor]);
+      if (candidate < distances[neighbor]) {
+        distances[neighbor] = candidate;
+        previous[neighbor] = current;
+      }
+    }
+  }
+
+  const route: MapPoint[] = [];
+  for (let node = endNode; node >= 0; node = previous[node]) {
+    route.unshift(walkwayNodes[node]);
+    if (node === startNode) break;
+  }
+  return [start, ...route, destination];
+}
 
 const friends: Friend[] = [
   {
@@ -255,14 +372,26 @@ export function FindMeApp() {
   const [remixOpen, setRemixOpen] = useState(false);
   const [remixCreated, setRemixCreated] = useState(false);
   const [remixClips, setRemixClips] = useState<string[]>(schedule.slice(0, 4).map((item) => `${item.time}-${item.artist}`));
+  const [ownerId, setOwnerId] = useState("");
+  const [myRemixes, setMyRemixes] = useState<BackendRemix[]>([]);
+  const [currentRemixId, setCurrentRemixId] = useState<string | null>(null);
+  const [viewingRemix, setViewingRemix] = useState<BackendRemix | null>(null);
+  const [viewerClipIndex, setViewerClipIndex] = useState(0);
+  const [feedPosts, setFeedPosts] = useState<FeedPost[]>([]);
+  const [feedChannel, setFeedChannel] = useState<FeedChannel>("festival");
+  const [backendBusy, setBackendBusy] = useState(false);
   const [activeRoute, setActiveRoute] = useState<RouteTarget | null>(null);
   const [rally, setRally] = useState(false);
   const [saved, setSaved] = useState<string[]>(["Tinashe"]);
   const [likedClips, setLikedClips] = useState<string[]>([]);
   const [online, setOnline] = useState(true);
   const [toast, setToast] = useState("");
+  const [userPosition, setUserPosition] = useState<MapPoint>(defaultUserPosition);
+  const [liveLocation, setLiveLocation] = useState<LiveLocation | null>(null);
+  const [locationState, setLocationState] = useState<"idle" | "locating" | "live" | "denied">("idle");
   const dragStart = useRef<{ pointerX: number; pointerY: number; panX: number; panY: number } | null>(null);
   const videoDragStart = useRef<{ pointerX: number; pointerY: number; x: number; y: number } | null>(null);
+  const locationWatchId = useRef<number | null>(null);
 
   useEffect(() => {
     const update = () => setOnline(navigator.onLine);
@@ -276,6 +405,38 @@ export function FindMeApp() {
       window.removeEventListener("online", update);
       window.removeEventListener("offline", update);
     };
+  }, []);
+
+  useEffect(() => {
+    const existing = window.localStorage.getItem("findme-owner-id");
+    const id = existing || crypto.randomUUID();
+    if (!existing) window.localStorage.setItem("findme-owner-id", id);
+    setOwnerId(id);
+  }, []);
+
+  useEffect(() => {
+    if (!ownerId) return;
+    fetch(`/api/remixes?ownerId=${encodeURIComponent(ownerId)}`)
+      .then((response) => response.ok ? response.json() : Promise.reject(new Error("Remix backend unavailable")))
+      .then((data: { remixes: BackendRemix[] }) => {
+        setMyRemixes(data.remixes);
+        setRemixCreated(data.remixes.length > 0);
+        setCurrentRemixId(data.remixes[0]?.id ?? null);
+      })
+      .catch(() => undefined);
+  }, [ownerId]);
+
+  useEffect(() => {
+    if (!ownerId) return;
+    const query = new URLSearchParams({ channel: feedChannel, ownerId });
+    fetch(`/api/feed?${query}`)
+      .then((response) => response.ok ? response.json() : Promise.reject(new Error("Feed backend unavailable")))
+      .then((data: { posts: FeedPost[] }) => setFeedPosts(data.posts))
+      .catch(() => setFeedPosts([]));
+  }, [feedChannel, ownerId]);
+
+  useEffect(() => () => {
+    if (locationWatchId.current !== null) navigator.geolocation.clearWatch(locationWatchId.current);
   }, []);
 
   useEffect(() => {
@@ -296,6 +457,14 @@ export function FindMeApp() {
   }, [selectedVideo]);
 
   const savedCount = useMemo(() => saved.length, [saved]);
+  const routePoints = useMemo(() => activeRoute ? buildWalkwayRoute(userPosition, activeRoute) : [], [activeRoute, userPosition]);
+  const routePath = useMemo(() => routePoints.map((point) => `${point.left},${point.top}`).join(" "), [routePoints]);
+  const viewerMoments = useMemo(() => {
+    if (!viewingRemix) return [];
+    return viewingRemix.clipIds
+      .map((id) => schedule.find((item) => `${item.time}-${item.artist}` === id))
+      .filter((item): item is (typeof schedule)[number] => Boolean(item));
+  }, [viewingRemix]);
 
   const searchItems = useMemo<SearchItem[]>(() => {
     const items: SearchItem[] = [
@@ -336,7 +505,12 @@ export function FindMeApp() {
   }
 
   function startRoute(target: RouteTarget) {
-    setActiveRoute(target);
+    const geo = projectFestivalMapToGeo(target.left, target.top);
+    setActiveRoute({
+      ...target,
+      latitude: target.latitude ?? geo.latitude,
+      longitude: target.longitude ?? geo.longitude,
+    });
     setSelectedFriend(null);
     setSelectedVideo(null);
     setZoom((current) => Math.max(current, 1.45));
@@ -384,19 +558,6 @@ export function FindMeApp() {
     });
   }
 
-  function routeLineStyle(target: RouteTarget) {
-    const deltaX = target.left - userPosition.left;
-    const deltaY = target.top - userPosition.top;
-    const distance = Math.sqrt(deltaX * deltaX + deltaY * deltaY);
-    const angle = Math.atan2(deltaY, deltaX) * (180 / Math.PI);
-    return {
-      left: `${userPosition.left}%`,
-      top: `${userPosition.top}%`,
-      width: `${distance}%`,
-      transform: `rotate(${angle}deg)`,
-    };
-  }
-
   function handlePointerDown(event: ReactPointerEvent<HTMLDivElement>) {
     if ((event.target as HTMLElement).closest("button")) return;
     dragStart.current = {
@@ -434,7 +595,57 @@ export function FindMeApp() {
   function resetMap() {
     setZoom(1);
     setPan({ x: 0, y: 0 });
-    setToast("Map recentered on you");
+    if (locationState === "idle" || locationState === "denied") locateMe();
+    else setToast("Map recentered on your live position");
+  }
+
+  function applyBrowserLocation(position: GeolocationPosition) {
+    const { latitude, longitude, accuracy } = position.coords;
+    const projected = projectGeoToFestivalMap(latitude, longitude);
+    setUserPosition({ left: projected.left, top: projected.top });
+    setLiveLocation({ latitude, longitude, accuracy, insideFestival: projected.insideFestival });
+    setLocationState("live");
+    setToast(projected.insideFestival
+      ? `Live location paired to the festival map · ±${Math.round(accuracy)}m`
+      : "You’re outside the festival footprint · routing will start from your real GPS position");
+  }
+
+  function locateMe() {
+    if (!("geolocation" in navigator)) {
+      setToast("Location is not available in this browser");
+      return;
+    }
+    setLocationState("locating");
+    navigator.geolocation.getCurrentPosition(
+      (position) => {
+        applyBrowserLocation(position);
+        if (locationWatchId.current !== null) navigator.geolocation.clearWatch(locationWatchId.current);
+        locationWatchId.current = navigator.geolocation.watchPosition(
+          applyBrowserLocation,
+          () => setLocationState("denied"),
+          { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 },
+        );
+      },
+      () => {
+        setLocationState("denied");
+        setToast("Location permission is off · enable it to place yourself on the map");
+      },
+      { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 },
+    );
+  }
+
+  function openGoogleRoute(target: RouteTarget) {
+    const fallbackOrigin = projectFestivalMapToGeo(userPosition.left, userPosition.top);
+    const origin = liveLocation ?? fallbackOrigin;
+    const destination = target.latitude !== undefined && target.longitude !== undefined
+      ? { latitude: target.latitude, longitude: target.longitude }
+      : projectFestivalMapToGeo(target.left, target.top);
+    const url = new URL("https://www.google.com/maps/dir/");
+    url.searchParams.set("api", "1");
+    url.searchParams.set("origin", `${origin.latitude},${origin.longitude}`);
+    url.searchParams.set("destination", `${destination.latitude},${destination.longitude}`);
+    url.searchParams.set("travelmode", "walking");
+    window.open(url.toString(), "_blank", "noopener,noreferrer");
   }
 
   function openVideo(video: VideoPin) {
@@ -516,13 +727,80 @@ export function FindMeApp() {
 
   function toggleRemixClip(id: string) {
     setRemixClips((current) => current.includes(id) ? current.filter((clip) => clip !== id) : [...current, id]);
+    setCurrentRemixId(null);
   }
 
-  function shareRemix(destination: "crowd" | "artist") {
-    setRemixOpen(false);
-    setRemixCreated(true);
-    if (destination === "crowd") setTab("pulse");
-    setToast(destination === "artist" ? "Fan remix sent to Wet Leg’s artist channel" : "Your day remix is now first in the festival feed");
+  async function saveRemix() {
+    if (!ownerId || remixClips.length === 0) {
+      setToast(remixClips.length === 0 ? "Choose at least one moment" : "Your festival profile is still loading");
+      return null;
+    }
+    if (currentRemixId) return myRemixes.find((remix) => remix.id === currentRemixId) ?? null;
+
+    setBackendBusy(true);
+    try {
+      const firstMoment = schedule.find((item) => `${item.time}-${item.artist}` === remixClips[0]);
+      const response = await fetch("/api/remixes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ownerId,
+          title: "Friday, in motion",
+          dayLabel: "Friday · Outside Lands",
+          primaryArtist: firstMoment?.artist ?? "Wet Leg",
+          clipIds: remixClips,
+          videoUrl: firstMoment?.video ?? "/videos/festival-walk.mp4",
+        }),
+      });
+      if (!response.ok) throw new Error("save failed");
+      const data = (await response.json()) as { remix: BackendRemix };
+      setMyRemixes((current) => [data.remix, ...current]);
+      setCurrentRemixId(data.remix.id);
+      setRemixCreated(true);
+      setRemixOpen(false);
+      setToast("Remix saved to Your day");
+      return data.remix;
+    } catch {
+      setToast("The remix couldn’t be saved yet · try again");
+      return null;
+    } finally {
+      setBackendBusy(false);
+    }
+  }
+
+  async function publishRemix(destination: "crowd" | "artist", providedRemix?: BackendRemix) {
+    const remix = providedRemix ?? await saveRemix();
+    if (!remix) return;
+    const channel: FeedChannel = destination === "artist" ? `artist:${remix.primaryArtist}` : "festival";
+    setBackendBusy(true);
+    try {
+      const response = await fetch("/api/feed", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          remixId: remix.id,
+          ownerId,
+          channel,
+          caption: destination === "artist"
+            ? `${remix.primaryArtist}, this is how your set felt from the crowd.`
+            : "My Outside Lands day, remixed from the places I was actually there.",
+        }),
+      });
+      if (!response.ok) throw new Error("publish failed");
+      setFeedChannel(channel);
+      setTab("pulse");
+      setRemixOpen(false);
+      setToast(destination === "artist"
+        ? `Sent to ${remix.primaryArtist}’s fan channel`
+        : "Posted to the festival feed");
+      const query = new URLSearchParams({ channel, ownerId });
+      const refreshed = await fetch(`/api/feed?${query}`).then((result) => result.json()) as { posts: FeedPost[] };
+      setFeedPosts(refreshed.posts);
+    } catch {
+      setToast("Saved privately, but posting didn’t finish · try again");
+    } finally {
+      setBackendBusy(false);
+    }
   }
 
   async function openShareSheet(label: string) {
@@ -539,7 +817,7 @@ export function FindMeApp() {
         setToast("Share link copied");
       }
     } catch {
-      setToast("Share canceled");
+      setToast("Sharing was closed · your remix is still saved");
     }
   }
 
@@ -617,14 +895,16 @@ export function FindMeApp() {
                 <img src="/osl-map.jpg" alt="Outside Lands 2026 festival map" draggable={false} />
 
                 <button
-                  className="you-marker"
-                  style={{ left: "42%", top: "37%" }}
-                  onClick={() => setToast("You’re near Sutro · location updated now")}
-                  aria-label="Your location near Sutro"
+                  className={`you-marker ${liveLocation?.insideFestival ? "gps-live" : ""}`}
+                  style={{ left: `${userPosition.left}%`, top: `${userPosition.top}%` }}
+                  onClick={locateMe}
+                  aria-label={liveLocation ? "Your live GPS location" : "Use your location"}
                 >
                   <span className="you-pulse" />
                   <span className="you-core"><Navigation size={15} fill="currentColor" /></span>
-                  <span className="marker-label">YOU · SUTRO</span>
+                  <span className="marker-label">
+                    {locationState === "locating" ? "LOCATING…" : liveLocation?.insideFestival ? "YOU · GPS LIVE" : liveLocation ? "YOU · OFF-SITE" : "YOU · TAP FOR GPS"}
+                  </span>
                 </button>
 
                 {mapMode === "crew" && friends.map((friend) => (
@@ -656,7 +936,10 @@ export function FindMeApp() {
 
                 {activeRoute && (
                   <>
-                    <div className="route-line" style={routeLineStyle(activeRoute)}><span /></div>
+                    <svg className="route-path-svg" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+                      <polyline className="route-path-halo" points={routePath} />
+                      <polyline className="route-path" points={routePath} />
+                    </svg>
                     <div className="route-destination" style={{ left: `${activeRoute.left}%`, top: `${activeRoute.top}%` }}>
                       <MapPin size={18} fill="currentColor" />
                     </div>
@@ -677,20 +960,23 @@ export function FindMeApp() {
               </div>
 
               <div className={`map-live-legend ${mapMode}`}>
-                {mapMode === "discover" ? <><Play size={11} fill="currentColor" /> 4 LIVE CLIPS · TAP TO WATCH</> : <><Users size={12} /> CREW MAP · NO VIDEO OVERLAYS</>}
+                {locationState === "live"
+                  ? <><LocateFixed size={11} /> GPS PAIRED · {Math.round(liveLocation?.accuracy ?? 0)}M</>
+                  : mapMode === "discover" ? <><Play size={11} fill="currentColor" /> 4 LIVE CLIPS · TAP TO WATCH</> : <><Users size={12} /> CREW MAP · NO VIDEO OVERLAYS</>}
               </div>
 
               <div className="map-controls">
                 <button onClick={() => setZoom((z) => Math.min(4, z + 0.3))} aria-label="Zoom in"><ZoomIn size={18} /></button>
                 <span>{Math.round(zoom * 100)}%</span>
                 <button onClick={() => setZoom((z) => Math.max(0.9, z - 0.3))} aria-label="Zoom out"><ZoomOut size={18} /></button>
-                <button onClick={resetMap} aria-label="Center location"><LocateFixed size={18} /></button>
+                <button onClick={resetMap} aria-label={locationState === "live" ? "Center live location" : "Use my location"}><LocateFixed size={18} /></button>
               </div>
 
               {activeRoute && (
                 <div className="route-summary">
                   <div className="route-summary-icon"><Navigation size={18} fill="currentColor" /></div>
                   <div><span>ROUTE ACTIVE · {activeRoute.walk}</span><strong>{activeRoute.label}</strong><small>{activeRoute.note}</small></div>
+                  <button className="google-route-button" onClick={() => openGoogleRoute(activeRoute)} aria-label="Open walking route in Google Maps"><ExternalLink size={15} /><span>Google Maps</span></button>
                   <button onClick={() => setActiveRoute(null)} aria-label="End route"><X size={17} /></button>
                 </div>
               )}
@@ -788,29 +1074,38 @@ export function FindMeApp() {
 
       <section className={`view pulse-view ${tab === "pulse" ? "active" : ""}`} aria-hidden={tab !== "pulse"}>
         <div className="feed-heading">
-          <div><span className="eyebrow">LIVE CROWD FEED</span><h1>Right here, right now.</h1></div>
-          <div className="feed-tabs"><button>Following</button><button className="active">Nearby</button></div>
+          <div><span className="eyebrow">{feedChannel.startsWith("artist:") ? "ARTIST FAN CHANNEL" : feedChannel === "mine" ? "YOUR POSTS" : "LIVE FESTIVAL FEED"}</span><h1>{feedChannel.startsWith("artist:") ? feedChannel.replace("artist:", "") : feedChannel === "mine" ? "Your remixes." : "Right here, right now."}</h1></div>
+          <div className="feed-tabs">
+            <button className={feedChannel === "festival" ? "active" : ""} onClick={() => setFeedChannel("festival")}>Festival</button>
+            <button className={feedChannel === "mine" ? "active" : ""} onClick={() => setFeedChannel("mine")}>Mine</button>
+          </div>
+        </div>
+        <div className="artist-channel-strip" aria-label="Artist channels">
+          <span>Artist channels</span>
+          {["Wet Leg", "Tinashe", "GloRilla", "Geese", "KI/KI"].map((artist) => (
+            <button key={artist} className={feedChannel === `artist:${artist}` ? "active" : ""} onClick={() => setFeedChannel(`artist:${artist}`)}>{artist}</button>
+          ))}
         </div>
         <div className="pulse-grid" aria-label="Festival video feed">
-          {remixCreated && (
-            <article className="pulse-card remix-feed-card">
-              <video className="pulse-video" src="/videos/festival-walk.mp4" autoPlay muted loop playsInline preload="metadata" />
+          {feedPosts.map((post) => (
+            <article className="pulse-card remix-feed-card" key={post.id}>
+              <video className="pulse-video" src={post.remix.videoUrl} autoPlay muted loop playsInline preload="metadata" />
               <div className="pulse-video-shade" />
-              <div className="pulse-author"><span className="feed-avatar self">SK</span><div><strong>@you · Friday Remix</strong><small>6 moments · 4 places · just now</small></div><span className="posted-badge">POSTED</span></div>
+              <div className="pulse-author"><span className="feed-avatar self">SK</span><div><strong>@you · {post.remix.title}</strong><small>{post.remix.clipIds.length} moments · {post.channel.startsWith("artist:") ? `${post.remix.primaryArtist} channel` : "festival feed"}</small></div><span className="posted-badge">POSTED</span></div>
               <div className="pulse-action-rail">
-                <button className="liked" onClick={() => toggleClipLike("day-remix")}><Heart size={22} fill="currentColor" /><span>{likedClips.includes("day-remix") ? "1" : "0"}</span></button>
+                <button className={likedClips.includes(post.id) ? "liked" : ""} onClick={() => toggleClipLike(post.id)}><Heart size={22} fill={likedClips.includes(post.id) ? "currentColor" : "none"} /><span>{likedClips.includes(post.id) ? "1" : "0"}</span></button>
                 <button onClick={() => setToast("No comments yet—your crew is first") }><MessageCircle size={22} /><span>0</span></button>
-                <button onClick={() => openShareSheet("My Friday remix")}><Share2 size={22} /><span>Share</span></button>
+                <button onClick={() => openShareSheet(post.remix.title)}><Share2 size={22} /><span>Share</span></button>
               </div>
               <div className="pulse-content">
-                <span className="eyebrow lime">YOUR AUTOCUT</span>
-                <h2>Friday,<br />in motion.</h2>
-                <p className="pulse-description">Wet Leg to Sutro—your clips, places, artists, and crew stitched into one day.</p>
-                <div className="pulse-actions"><button onClick={() => openShareSheet("My Friday remix")}><Share2 size={17} /> Share remix</button><button onClick={() => shareRemix("artist")}><Send size={17} /> Send to artist</button></div>
+                <span className="eyebrow lime">{post.channel.startsWith("artist:") ? `${post.remix.primaryArtist} FAN REMIX` : "YOUR AUTOCUT"}</span>
+                <h2>{post.remix.title}</h2>
+                <p className="pulse-description">{post.caption}</p>
+                <div className="pulse-actions"><button onClick={() => { setViewingRemix(post.remix); setViewerClipIndex(0); }}><Eye size={17} /> Watch remix</button><button onClick={() => openShareSheet(post.remix.title)}><Share2 size={17} /> Share</button></div>
               </div>
             </article>
-          )}
-          {pulseCards.map((card) => (
+          ))}
+          {pulseCards.filter((card) => feedChannel === "festival" || feedChannel === `artist:${card.artist}`).map((card) => (
             <article className="pulse-card" key={card.artist}>
               <video className="pulse-video" src={card.video} autoPlay muted loop playsInline preload="metadata" />
               <div className="pulse-video-shade" />
@@ -843,6 +1138,14 @@ export function FindMeApp() {
               </div>
             </article>
           ))}
+          {feedPosts.length === 0 && (feedChannel === "mine" || feedChannel.startsWith("artist:")) && (
+            <div className="empty-channel">
+              <Film size={34} />
+              <h2>{feedChannel === "mine" ? "Nothing posted yet." : `Be first in ${feedChannel.replace("artist:", "")}’s channel.`}</h2>
+              <p>Your saved remixes stay private until you choose a channel.</p>
+              <button onClick={() => { setTab("you"); setRemixOpen(true); }}>Build a remix</button>
+            </div>
+          )}
         </div>
       </section>
 
@@ -903,16 +1206,30 @@ export function FindMeApp() {
                 <span><Film size={26} /> 0:24</span>
               </div>
               <span className="eyebrow lime">{remixCreated ? "REMIX LIVE" : "AUTOCUT READY"}</span>
-              <h2>{remixCreated ? "Your Friday is moving." : "Remix your Friday."}</h2>
-              <p>Turn the places, artists, and clips you touched into one shareable memory.</p>
-              {remixCreated ? <div className="remix-card-actions"><button onClick={() => setTab("pulse")}><Play size={16} /> View in feed</button><button onClick={() => openShareSheet("My Friday remix")}><Share2 size={16} /> Share</button></div> : <button onClick={() => setRemixOpen(true)}>Build day remix <Sparkles size={16} /></button>}
+              <h2>{remixCreated ? "Your Friday is saved." : "Remix your Friday."}</h2>
+              <p>Save it privately first. Post or share only when you decide it is ready.</p>
+              {remixCreated && myRemixes[0]
+                ? <div className="remix-card-actions"><button onClick={() => { setViewingRemix(myRemixes[0]); setViewerClipIndex(0); }}><Play size={16} /> Watch saved</button><button onClick={() => setRemixOpen(true)}><Sparkles size={16} /> New remix</button></div>
+                : <button onClick={() => setRemixOpen(true)}>Build day remix <Sparkles size={16} /></button>}
             </article>
+            {myRemixes.length > 0 && (
+              <article className="saved-remix-library">
+                <div className="saved-remix-head"><div><span className="eyebrow">MY REMIXES</span><h2>Saved for you.</h2></div><b>{myRemixes.length}</b></div>
+                {myRemixes.slice(0, 4).map((remix) => (
+                  <div className="saved-remix-row" key={remix.id}>
+                    <button className="saved-remix-thumb" onClick={() => { setViewingRemix(remix); setViewerClipIndex(0); }}><video src={remix.videoUrl} muted playsInline preload="metadata" /><Play size={13} fill="currentColor" /></button>
+                    <button className="saved-remix-copy" onClick={() => { setViewingRemix(remix); setViewerClipIndex(0); }}><strong>{remix.title}</strong><small>{remix.clipIds.length} clips · {new Date(remix.createdAt).toLocaleDateString()}</small></button>
+                    <button onClick={() => openShareSheet(remix.title)} aria-label={`Share ${remix.title}`}><Share2 size={15} /></button>
+                  </div>
+                ))}
+              </article>
+            )}
             <article className="afterglow-card compact">
               <span className="eyebrow lime">ARTIST CONNECTION</span>
               <p>You were there</p>
               <h2>Wet Leg<br />at Lands End</h2>
               <p className="afterglow-copy">Bundle fan perspectives into one remix and send it to the artist’s channel.</p>
-              <button onClick={() => setRemixOpen(true)}>Open fan channel <Send size={16} /></button>
+              <button onClick={() => { setFeedChannel("artist:Wet Leg"); setTab("pulse"); }}>Open Wet Leg channel <Send size={16} /></button>
             </article>
           </div>
         </div>
@@ -1023,9 +1340,47 @@ export function FindMeApp() {
             </div>
             <div className="remix-summary"><Film size={19} /><span><strong>{remixClips.length} clips · {remixClips.length * 6}s</strong><small>Auto-cut with place cards and artist credits</small></span></div>
             <div className="remix-actions">
-              <button onClick={() => shareRemix("crowd")}><Film size={17} /> Post to festival feed</button>
-              <button onClick={() => openShareSheet("My Friday remix")}><Share2 size={17} /> Share remix</button>
-              <button onClick={() => shareRemix("artist")}><Send size={17} /> Send to artist channel</button>
+              <button disabled={backendBusy} onClick={saveRemix}><Save size={17} /> {backendBusy ? "Saving…" : "Save to My Remixes"}</button>
+              <button disabled={backendBusy} onClick={() => publishRemix("crowd")}><Film size={17} /> Post to festival feed</button>
+              <button disabled={backendBusy} onClick={() => publishRemix("artist")}><Send size={17} /> Send to artist channel</button>
+              <button onClick={() => openShareSheet("My Friday remix")}><Share2 size={17} /> Share link</button>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {viewingRemix && (
+        <div className="remix-overlay remix-viewer-overlay" role="dialog" aria-modal="true" aria-label={`Watch ${viewingRemix.title}`}>
+          <button className="search-backdrop" onClick={() => setViewingRemix(null)} aria-label="Close remix player" />
+          <section className="remix-viewer">
+            <div className="remix-viewer-video">
+              <video
+                key={`${viewingRemix.id}-${viewerClipIndex}`}
+                src={viewerMoments[viewerClipIndex]?.video ?? viewingRemix.videoUrl}
+                autoPlay
+                muted
+                controls
+                playsInline
+                onTimeUpdate={(event) => {
+                  if (event.currentTarget.currentTime >= 6 && viewerMoments.length > 1) {
+                    setViewerClipIndex((current) => (current + 1) % viewerMoments.length);
+                  }
+                }}
+                onEnded={() => viewerMoments.length > 1 && setViewerClipIndex((current) => (current + 1) % viewerMoments.length)}
+              />
+              <div className="remix-viewer-label"><span>{viewerMoments[viewerClipIndex]?.time ?? "FRI"}</span><strong>{viewerMoments[viewerClipIndex]?.artist ?? viewingRemix.primaryArtist}</strong><small>{viewerMoments[viewerClipIndex]?.stage ?? "Outside Lands"}</small></div>
+            </div>
+            <div className="remix-viewer-copy">
+              <button className="viewer-close" onClick={() => setViewingRemix(null)} aria-label="Close remix"><X size={19} /></button>
+              <span className="eyebrow lime">SAVED REMIX · PRIVATE UNTIL YOU POST</span>
+              <h2>{viewingRemix.title}</h2>
+              <p>{viewingRemix.dayLabel} · {viewingRemix.clipIds.length} moments</p>
+              <div className="viewer-timeline">
+                {viewerMoments.map((moment, index) => (
+                  <button className={index === viewerClipIndex ? "active" : ""} key={`${moment.time}-${moment.artist}`} onClick={() => setViewerClipIndex(index)}><span /><strong>{moment.artist}</strong><small>{moment.time}</small></button>
+                ))}
+              </div>
+              <div className="viewer-actions"><button onClick={() => openShareSheet(viewingRemix.title)}><Share2 size={16} /> Share</button><button onClick={() => { publishRemix("crowd", viewingRemix); setViewingRemix(null); }}><Film size={16} /> Post to festival</button></div>
             </div>
           </section>
         </div>
