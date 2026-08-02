@@ -1,6 +1,5 @@
-import { desc, eq } from "drizzle-orm";
-import { getDb } from "../../../db";
-import { remixes } from "../../../db/schema";
+import { api } from "../../../convex/_generated/api";
+import { getConvexClient } from "../../../lib/convex-server";
 
 type RemixPayload = {
   ownerId?: string;
@@ -11,18 +10,27 @@ type RemixPayload = {
   videoUrl?: string;
 };
 
+function serializeRemix(remix: {
+  publicId: string;
+  ownerId: string;
+  title: string;
+  dayLabel: string;
+  primaryArtist: string;
+  clipIds: string[];
+  videoUrl: string;
+  createdAt: string;
+  updatedAt: string;
+}) {
+  return { ...remix, id: remix.publicId };
+}
+
 export async function GET(request: Request) {
   const ownerId = new URL(request.url).searchParams.get("ownerId")?.trim();
   if (!ownerId) return Response.json({ error: "ownerId is required" }, { status: 400 });
 
   try {
-    const rows = await getDb()
-      .select()
-      .from(remixes)
-      .where(eq(remixes.ownerId, ownerId))
-      .orderBy(desc(remixes.createdAt))
-      .limit(20);
-    return Response.json({ remixes: rows.map((row) => ({ ...row, clipIds: JSON.parse(row.clipIds) })) });
+    const rows = await getConvexClient().query(api.remixes.listMine, { ownerId });
+    return Response.json({ remixes: rows.map(serializeRemix) });
   } catch (error) {
     return Response.json({ error: error instanceof Error ? error.message : "Unable to load remixes" }, { status: 500 });
   }
@@ -37,21 +45,15 @@ export async function POST(request: Request) {
       return Response.json({ error: "ownerId and at least one clip are required" }, { status: 400 });
     }
 
-    const now = new Date().toISOString();
-    const remix = {
-      id: crypto.randomUUID(),
+    const remix = await getConvexClient().mutation(api.remixes.save, {
       ownerId,
       title: payload.title?.trim() || "Friday, in motion",
       dayLabel: payload.dayLabel?.trim() || "Friday · Outside Lands",
       primaryArtist: payload.primaryArtist?.trim() || "Wet Leg",
-      clipIds: JSON.stringify(clipIds),
+      clipIds,
       videoUrl: payload.videoUrl?.trim() || "/videos/festival-walk.mp4",
-      createdAt: now,
-      updatedAt: now,
-    };
-
-    await getDb().insert(remixes).values(remix);
-    return Response.json({ remix: { ...remix, clipIds } }, { status: 201 });
+    });
+    return Response.json({ remix: serializeRemix(remix) }, { status: 201 });
   } catch (error) {
     return Response.json({ error: error instanceof Error ? error.message : "Unable to save remix" }, { status: 500 });
   }

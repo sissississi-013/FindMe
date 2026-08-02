@@ -24,23 +24,24 @@ test("ships the live festival map and geographic routing workflow", async () => 
 });
 
 test("persists private remixes and publishes to festival and artist channels", async () => {
-  const [app, schema, remixRoute, feedRoute, hosting, migration] = await Promise.all([
+  const [app, schema, remixFunctions, feedFunctions, remixRoute, feedRoute, hosting] = await Promise.all([
     source("app/FindMeApp.tsx"),
-    source("db/schema.ts"),
+    source("convex/schema.ts"),
+    source("convex/remixes.ts"),
+    source("convex/feed.ts"),
     source("app/api/remixes/route.ts"),
     source("app/api/feed/route.ts"),
     source(".openai/hosting.json"),
-    source("drizzle/0000_gray_bulldozer.sql"),
   ]);
 
   assert.match(app, /Save to My Remixes/);
   assert.match(app, /ARTIST FAN CHANNEL/);
   assert.match(app, /Watch remix/);
-  assert.match(schema, /export const remixes/);
-  assert.match(schema, /export const feedPosts/);
-  assert.match(remixRoute, /getDb\(\)\.insert\(remixes\)/);
-  assert.match(feedRoute, /db\.insert\(feedPosts\)/);
+  assert.match(schema, /remixes:\s*defineTable/);
+  assert.match(schema, /feedPosts:\s*defineTable/);
+  assert.match(remixFunctions, /ctx\.db\.insert\("remixes"/);
+  assert.match(feedFunctions, /ctx\.db\.insert\("feedPosts"/);
+  assert.match(remixRoute, /api\.remixes\.save/);
+  assert.match(feedRoute, /api\.feed\.publish/);
   assert.match(hosting, /"d1":\s*"DB"/);
-  assert.match(migration, /CREATE TABLE `remixes`/);
-  assert.match(migration, /CREATE TABLE `feed_posts`/);
 });

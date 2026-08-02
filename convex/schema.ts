@@ -47,4 +47,30 @@ export default defineSchema({
     performanceId: v.string(),
     checkedInAt: v.number(),
   }).index("by_member", ["memberId"]),
+
+  remixes: defineTable({
+    ownerId: v.string(),
+    publicId: v.string(),
+    title: v.string(),
+    dayLabel: v.string(),
+    primaryArtist: v.string(),
+    clipIds: v.array(v.string()),
+    videoUrl: v.string(),
+    createdAt: v.string(),
+    updatedAt: v.string(),
+  })
+    .index("by_owner", ["ownerId"])
+    .index("by_public_id", ["publicId"]),
+
+  feedPosts: defineTable({
+    publicId: v.string(),
+    remixId: v.id("remixes"),
+    ownerId: v.string(),
+    channel: v.string(),
+    caption: v.string(),
+    createdAt: v.string(),
+  })
+    .index("by_channel", ["channel"])
+    .index("by_owner", ["ownerId"])
+    .index("by_remix_channel", ["remixId", "channel"]),
 });
